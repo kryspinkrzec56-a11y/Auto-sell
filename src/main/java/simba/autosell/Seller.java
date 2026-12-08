@@ -25,7 +25,7 @@ import java.util.Set;
 
 /** Maszyna stanów: kopanie -> /sklep -> kompas -> czerwona wełna -> shift+PPM na ikonie rudy w sklepie -> kopanie. */
 public class Seller {
-    private enum State { OFF, MINING, COLLECTING, WAIT_SHOP, WAIT_CATEGORY, WAIT_SELL_MENU, SELLING }
+    private enum State { OFF, MINING, COLLECTING, STOPPING, WAIT_SHOP, WAIT_CATEGORY, WAIT_SELL_MENU, SELLING }
 
     private static final int TIMEOUT = 100; // 5 s
     /** Tylko te przedmioty mogą zostać wyrzucone. */
@@ -43,6 +43,7 @@ public class Seller {
     private int wait;
     private int timer;
     private int rescan;
+    private int tries;
     private boolean forceSell;
     private ItemEntity target;
     /** Przedmioty, do których nie udało się dojść. */
@@ -98,7 +99,14 @@ public class Seller {
         switch (state) {
             case MINING -> mineTick(mc, player);
             case COLLECTING -> collectTick(mc, player);
-            case WAIT_SHOP -> clickButton(mc, player, "compass", State.WAIT_CATEGORY);
+            case STOPPING -> {
+                // piszemy komendę dopiero, gdy postać stoi na ziemi (najdłużej czekamy 5 s)
+                if (player.onGround() || --timer <= 0) openShop(mc, player);
+            }
+            case WAIT_SHOP -> {
+                if (!shopOpen(mc) && timer <= 1 && tries < 3) openShop(mc, player);
+                else clickButton(mc, player, "compass", State.WAIT_CATEGORY);
+            }
             case WAIT_CATEGORY -> clickButton(mc, player, "red_wool", State.WAIT_SELL_MENU);
             case WAIT_SELL_MENU -> waitForSellMenu(mc, player);
             case SELLING -> sellNext(mc, player);
@@ -116,11 +124,10 @@ public class Seller {
             forceSell = false;
             baritone().getPathingBehavior().cancelEverything();
             attempts.clear();
-            say(mc, "Idę sprzedać: /" + config.command);
-            player.connection.sendCommand(config.command);
-            state = State.WAIT_SHOP;
+            tries = 0;
+            state = State.STOPPING;
             timer = TIMEOUT;
-            wait = config.delay;
+            wait = 30; // 1,5 s na zatrzymanie się
             return true;
         }
         if (forceSell) {
@@ -136,6 +143,16 @@ public class Seller {
             return true;
         }
         return false;
+    }
+
+    private void openShop(Minecraft mc, LocalPlayer player) {
+        baritone().getPathingBehavior().cancelEverything();
+        tries++;
+        say(mc, "Piszę /" + config.command + " (próba " + tries + " z 3)");
+        player.connection.sendCommand(config.command);
+        state = State.WAIT_SHOP;
+        timer = 60; // 3 s na otwarcie sklepu
+        wait = config.delay;
     }
 
     private void mineTick(Minecraft mc, LocalPlayer player) {
@@ -336,6 +353,8 @@ public class Seller {
     }
 
     private void fail(Minecraft mc, LocalPlayer player, String reason) {
+        say(mc, mc.screen == null ? "Żadne okno się nie otworzyło."
+                : "Otwarte okno: " + mc.screen.getTitle().getString());
         if (mc.screen instanceof AbstractContainerScreen<?>) {
             for (Slot slot : player.containerMenu.slots) {
                 if (slot.container instanceof Inventory || !slot.hasItem()) continue;
