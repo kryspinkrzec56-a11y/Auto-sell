@@ -17,7 +17,7 @@ import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
 
-/** Maszyna stanów: kopanie -> /sklep -> kompas -> czerwona wełna -> shift+PPM na rudach -> kopanie. */
+/** Maszyna stanów: kopanie -> /sklep -> kompas -> czerwona wełna -> shift+PPM na ikonie rudy w sklepie -> kopanie. */
 public class Seller {
     private enum State { OFF, MINING, WAIT_SHOP, WAIT_CATEGORY, WAIT_SELL_MENU, SELLING }
 
@@ -129,9 +129,16 @@ public class Seller {
             if (!(slot.container instanceof Inventory) || !slot.hasItem()) continue;
             String id = itemId(slot.getItem());
             if (!selected(id) || attempts.getOrDefault(id, 0) >= 3) continue;
+            // celujemy w ikonę tej samej rudy w sklepie (u góry), nie w slot w ekwipunku
+            Slot offer = find(menu, id);
+            if (offer == null) {
+                say(mc, "W sklepie nie ma: " + id + ", pomijam.");
+                attempts.put(id, 3);
+                continue;
+            }
             attempts.merge(id, 1, Integer::sum);
             // przycisk 1 + QUICK_MOVE = shift + prawy przycisk myszy
-            mc.gameMode.handleInventoryMouseClick(menu.containerId, slot.index, 1, ClickType.QUICK_MOVE, player);
+            mc.gameMode.handleInventoryMouseClick(menu.containerId, offer.index, 1, ClickType.QUICK_MOVE, player);
             wait = config.delay;
             return;
         }
