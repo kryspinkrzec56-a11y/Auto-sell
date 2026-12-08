@@ -17,9 +17,9 @@ import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
 
-/** Maszyna stanów: kopanie -> /sklep -> "Sprzedaj" -> shift+PPM na rudach -> kopanie. */
+/** Maszyna stanów: kopanie -> /sklep -> kompas -> czerwona wełna -> shift+PPM na rudach -> kopanie. */
 public class Seller {
-    private enum State { OFF, MINING, WAIT_SHOP, WAIT_SELL_MENU, SELLING }
+    private enum State { OFF, MINING, WAIT_SHOP, WAIT_CATEGORY, WAIT_SELL_MENU, SELLING }
 
     private static final int TIMEOUT = 100; // 5 s
 
@@ -28,8 +28,6 @@ public class Seller {
     private State state = State.OFF;
     private int wait;
     private int timer;
-    private int menuId;
-    private String menuSnapshot;
 
     public Seller(Config config) {
         this.config = config;
@@ -72,7 +70,8 @@ public class Seller {
         }
         switch (state) {
             case MINING -> checkInventory(mc, player);
-            case WAIT_SHOP -> clickSellButton(mc, player);
+            case WAIT_SHOP -> clickButton(mc, player, "compass", State.WAIT_CATEGORY);
+            case WAIT_CATEGORY -> clickButton(mc, player, "red_wool", State.WAIT_SELL_MENU);
             case WAIT_SELL_MENU -> waitForSellMenu(mc, player);
             case SELLING -> sellNext(mc, player);
             default -> { }
@@ -93,56 +92,39 @@ public class Seller {
         wait = config.delay;
     }
 
-    private void clickSellButton(Minecraft mc, LocalPlayer player) {
-        if (!(mc.screen instanceof AbstractContainerScreen<?>)) {
-            if (--timer <= 0) stop(mc, "Nie otworzyło się menu po /" + config.command + ".");
-            return;
-        }
+    /** Czeka na przycisk (po ID przedmiotu) w menu sklepu i klika go lewym. */
+    private void clickButton(Minecraft mc, LocalPlayer player, String buttonId, State next) {
         AbstractContainerMenu menu = player.containerMenu;
-        String wanted = config.sellButton.toLowerCase(Locale.ROOT);
-        Slot button = null;
-        for (Slot slot : menu.slots) {
-            if (slot.container instanceof Inventory || !slot.hasItem()) continue;
-            String name = slot.getItem().getHoverName().getString().toLowerCase(Locale.ROOT);
-            // przy kilku pasujących bierzemy ten najbardziej po prawej
-            if (name.contains(wanted) && (button == null || slot.x > button.x)) button = slot;
-        }
+        Slot button = shopOpen(mc) ? find(menu, buttonId) : null;
         if (button == null) {
-            if (--timer <= 0) {
-                printMenu(mc, menu);
-                player.closeContainer();
-                stop(mc, "Nie widzę przycisku \"" + config.sellButton + "\".");
-            }
+            if (--timer <= 0) fail(mc, player, "Nie widzę w sklepie przycisku " + buttonId + ".");
             return;
         }
-        menuId = menu.containerId;
-        menuSnapshot = snapshot(menu);
         mc.gameMode.handleInventoryMouseClick(menu.containerId, button.index, 0, ClickType.PICKUP, player);
-        state = State.WAIT_SELL_MENU;
+        state = next;
         timer = TIMEOUT;
         wait = config.delay;
     }
 
-    /** Nie klikamy w rudy, dopóki menu naprawdę nie zmieni się na menu sprzedaży. */
+    /** Nie klikamy w rudy, dopóki nie otworzy się lista przedmiotów do sprzedaży. */
     private void waitForSellMenu(Minecraft mc, LocalPlayer player) {
-        AbstractContainerMenu menu = player.containerMenu;
-        boolean open = mc.screen instanceof AbstractContainerScreen<?>;
-        if (open && (menu.containerId != menuId || !snapshot(menu).equals(menuSnapshot))) {
-            menuId = menu.containerId;
+        if (shopOpen(mc) && sellMenu(player.containerMenu)) {
             state = State.SELLING;
+            timer = TIMEOUT;
             wait = config.delay;
         } else if (--timer <= 0) {
-            if (open) player.closeContainer();
-            stop(mc, "Nie otworzyło się menu sprzedaży.");
+            fail(mc, player, "Nie otworzyło się menu sprzedaży.");
         }
     }
 
     private void sellNext(Minecraft mc, LocalPlayer player) {
+        // serwer może otwierać menu od nowa po każdej sprzedaży, więc chwilę czekamy
         AbstractContainerMenu menu = player.containerMenu;
-        if (!(mc.screen instanceof AbstractContainerScreen<?>) || menu.containerId != menuId) {
-            stop(mc, "Menu sprzedaży zostało zamknięte lub zmienione.");
+        if (!shopOpen(mc) || !sellMenu(menu)) {
+            if (--timer <= 0) fail(mc, player, "Menu sprzedaży zostało zamknięte.");
             return;
         }
+        timer = TIMEOUT;
         for (Slot slot : menu.slots) {
             if (!(slot.container instanceof Inventory) || !slot.hasItem()) continue;
             String id = itemId(slot.getItem());
@@ -196,20 +178,35 @@ public class Seller {
         return BuiltInRegistries.ITEM.getKey(stack.getItem()).getPath();
     }
 
-    private static String snapshot(AbstractContainerMenu menu) {
-        StringBuilder sb = new StringBuilder();
-        for (Slot slot : menu.slots) {
-            if (slot.container instanceof Inventory) continue;
-            sb.append(slot.getItem().getHoverName().getString()).append('|');
-        }
-        return sb.toString();
+    private static boolean shopOpen(Minecraft mc) {
+        return mc.screen instanceof AbstractContainerScreen<?>
+                && mc.screen.getTitle().getString().toLowerCase(Locale.ROOT).contains("sklep");
     }
 
-    private static void printMenu(Minecraft mc, AbstractContainerMenu menu) {
+    /** Slot w górnej części menu (nie w ekwipunku) z danym przedmiotem. */
+    private static Slot find(AbstractContainerMenu menu, String id) {
         for (Slot slot : menu.slots) {
             if (slot.container instanceof Inventory || !slot.hasItem()) continue;
-            say(mc, "slot " + slot.index + ": " + slot.getItem().getHoverName().getString());
+            if (itemId(slot.getItem()).equals(id)) return slot;
         }
+        return null;
+    }
+
+    private static boolean sellMenu(AbstractContainerMenu menu) {
+        if (find(menu, "compass") != null || find(menu, "red_wool") != null) return false;
+        long items = menu.slots.stream().filter(s -> !(s.container instanceof Inventory) && s.hasItem()).count();
+        return items > 5;
+    }
+
+    private void fail(Minecraft mc, LocalPlayer player, String reason) {
+        if (mc.screen instanceof AbstractContainerScreen<?>) {
+            for (Slot slot : player.containerMenu.slots) {
+                if (slot.container instanceof Inventory || !slot.hasItem()) continue;
+                say(mc, "slot " + slot.index + ": " + itemId(slot.getItem()));
+            }
+            player.closeContainer();
+        }
+        stop(mc, reason);
     }
 
     private static void say(Minecraft mc, String text) {

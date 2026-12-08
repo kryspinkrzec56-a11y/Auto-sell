@@ -16,7 +16,6 @@ public class Config {
 
     public Set<Ore> ores = EnumSet.noneOf(Ore.class);
     public String command = "sklep";
-    public String sellButton = "sprzedaj";
     /** Opóźnienie między kliknięciami w tickach (20 ticków = 1 s). */
     public int delay = 10;
     /** Sprzedawaj, gdy wolnych slotów jest tyle lub mniej. */
@@ -30,7 +29,6 @@ public class Config {
                     if (c.ores == null) c.ores = EnumSet.noneOf(Ore.class);
                     c.ores.remove(null);
                     if (c.command == null) c.command = "sklep";
-                    if (c.sellButton == null) c.sellButton = "sprzedaj";
                     return c;
                 }
             }

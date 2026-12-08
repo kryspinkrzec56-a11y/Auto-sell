@@ -39,10 +39,6 @@ public class AutoSellScreen extends Screen {
         command.setResponder(v -> config.command = v.replace("/", "").trim());
         addRenderableWidget(command);
 
-        EditBox sell = new EditBox(font, left + 160, y, 150, 20, Component.literal("Przycisk"));
-        sell.setValue(config.sellButton);
-        sell.setResponder(v -> config.sellButton = v.trim());
-        addRenderableWidget(sell);
         y += 26;
 
         addRenderableWidget(Button.builder(delayText(), b -> {
@@ -85,7 +81,6 @@ public class AutoSellScreen extends Screen {
         super.render(g, mouseX, mouseY, delta);
         g.drawCenteredString(font, "AutoSell by simba", width / 2, 12, 0xFFFFFFFF);
         g.drawString(font, "Komenda sklepu", width / 2 - 155, 144, 0xFFAAAAAA);
-        g.drawString(font, "Nazwa przycisku", width / 2 + 5, 144, 0xFFAAAAAA);
     }
 
     @Override
