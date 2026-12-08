@@ -20,6 +20,11 @@ public class Config {
     public int delay = 10;
     /** Sprzedawaj, gdy wolnych slotów jest tyle lub mniej. */
     public int freeSlots = 0;
+    /** Tryb tunelu (legitMine w Baritone): kopie tunele i bierze rudy, które się odsłonią. */
+    public boolean tunnel = false;
+    public int tunnelY = -59;
+    /** Wyrzucaj bruk, ziemię itp., gdy w ekwipunku robi się ciasno. */
+    public boolean dropJunk = true;
 
     public static Config load() {
         try {

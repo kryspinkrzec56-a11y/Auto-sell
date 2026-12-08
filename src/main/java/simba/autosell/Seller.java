@@ -2,6 +2,7 @@ package simba.autosell;
 
 import baritone.api.BaritoneAPI;
 import baritone.api.IBaritone;
+import baritone.api.Settings;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
 import net.minecraft.client.player.LocalPlayer;
@@ -16,12 +17,21 @@ import net.minecraft.world.item.ItemStack;
 import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 /** Maszyna stanów: kopanie -> /sklep -> kompas -> czerwona wełna -> shift+PPM na ikonie rudy w sklepie -> kopanie. */
 public class Seller {
     private enum State { OFF, MINING, WAIT_SHOP, WAIT_CATEGORY, WAIT_SELL_MENU, SELLING }
 
     private static final int TIMEOUT = 100; // 5 s
+    /** Tylko te przedmioty mogą zostać wyrzucone. */
+    private static final Set<String> JUNK = Set.of(
+            "cobblestone", "cobbled_deepslate", "stone", "deepslate", "dirt", "gravel", "andesite", "diorite",
+            "granite", "tuff", "calcite", "dripstone_block", "flint", "netherrack", "basalt", "smooth_basalt",
+            "blackstone");
+    /** Jeden stack z tych zostaje, żeby Baritone miał z czego stawiać bloki. */
+    private static final Set<String> BUILDING = Set.of(
+            "cobblestone", "cobbled_deepslate", "stone", "dirt", "netherrack");
 
     private final Config config;
     private final Map<String, Integer> attempts = new HashMap<>();
@@ -79,7 +89,13 @@ public class Seller {
     }
 
     private void checkInventory(Minecraft mc, LocalPlayer player) {
-        if (mc.screen != null || freeSlots(player) > config.freeSlots) return;
+        if (mc.screen != null) return;
+        // najpierw śmieci (po jednym stacku), dopiero potem ewentualna sprzedaż
+        if (config.dropJunk && freeSlots(player) <= 9 && dropJunk(mc, player)) {
+            wait = config.delay;
+            return;
+        }
+        if (freeSlots(player) > config.freeSlots) return;
         if (!hasOre(player)) {
             stop(mc, "Ekwipunek pełny, ale nie ma w nim zaznaczonych rud. Zatrzymuję.");
             return;
@@ -152,7 +168,34 @@ public class Seller {
         wait = 20;
     }
 
+    private boolean dropJunk(Minecraft mc, LocalPlayer player) {
+        if (player.containerMenu != player.inventoryMenu) return false;
+        boolean kept = false;
+        for (int i = 0; i < 36; i++) { // 0-8 to pasek, więc zapasowy stack zostaje najchętniej tam
+            ItemStack stack = player.getInventory().getItem(i);
+            if (stack.isEmpty()) continue;
+            String id = itemId(stack);
+            // przedmiotów z własną nazwą, opisem itp. nie ruszamy
+            if (!JUNK.contains(id) || !stack.getComponentsPatch().isEmpty()) continue;
+            if (!kept && BUILDING.contains(id)) {
+                kept = true;
+                continue;
+            }
+            int menuSlot = i < 9 ? 36 + i : i;
+            // przycisk 1 + THROW = Ctrl+Q, wyrzuca cały stack
+            mc.gameMode.handleInventoryMouseClick(player.inventoryMenu.containerId, menuSlot, 1, ClickType.THROW, player);
+            return true;
+        }
+        return false;
+    }
+
     private void mine() {
+        Settings settings = BaritoneAPI.getSettings();
+        // zbieraj to, co wypadło, i poczekaj chwilę na drop po wykopaniu
+        settings.mineScanDroppedItems.value = true;
+        settings.mineDropLoiterDurationMSThanksLouca.value = 1500L;
+        settings.legitMine.value = config.tunnel;
+        settings.legitMineYLevel.value = config.tunnelY;
         String[] blocks = config.ores.stream().flatMap(o -> o.blocks.stream()).toArray(String[]::new);
         baritone().getMineProcess().mineByName(blocks);
     }

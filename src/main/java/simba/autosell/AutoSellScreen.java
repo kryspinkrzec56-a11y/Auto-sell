@@ -39,6 +39,13 @@ public class AutoSellScreen extends Screen {
         command.setResponder(v -> config.command = v.replace("/", "").trim());
         addRenderableWidget(command);
 
+        addRenderableWidget(Button.builder(tunnelText(), b -> {
+            nextTunnelMode();
+            b.setMessage(tunnelText());
+            seller.stop(minecraft, "Zmieniono tryb kopania. Naciśnij Start.");
+            rebuildWidgets();
+        }).bounds(left + 160, y, 150, 20).build());
+
         y += 26;
 
         addRenderableWidget(Button.builder(delayText(), b -> {
@@ -61,7 +68,37 @@ public class AutoSellScreen extends Screen {
                 onClose();
                 seller.start(minecraft);
             }
-        }).bounds(left, y, 310, 20).build());
+        }).bounds(left + 160, y, 150, 20).build());
+
+        addRenderableWidget(Button.builder(junkText(), b -> {
+            config.dropJunk = !config.dropJunk;
+            b.setMessage(junkText());
+        }).bounds(left, y, 150, 20).build());
+    }
+
+    /** NIE -> Y=-59 -> -16 -> 0 -> 16 -> 48 -> NIE */
+    private void nextTunnelMode() {
+        int[] levels = {-59, -16, 0, 16, 48};
+        if (!config.tunnel) {
+            config.tunnel = true;
+            config.tunnelY = levels[0];
+            return;
+        }
+        for (int i = 0; i < levels.length - 1; i++) {
+            if (config.tunnelY == levels[i]) {
+                config.tunnelY = levels[i + 1];
+                return;
+            }
+        }
+        config.tunnel = false;
+    }
+
+    private Component tunnelText() {
+        return Component.literal("Tunel: " + (config.tunnel ? "§aY=" + config.tunnelY : "§7NIE"));
+    }
+
+    private Component junkText() {
+        return Component.literal("Wyrzucaj śmieci: " + (config.dropJunk ? "§aTAK" : "§7NIE"));
     }
 
     private Component oreText(Ore ore) {
