@@ -3,11 +3,14 @@ package simba.autosell;
 import baritone.api.BaritoneAPI;
 import baritone.api.IBaritone;
 import baritone.api.Settings;
+import baritone.api.pathing.goals.GoalBlock;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.inventory.AbstractContainerMenu;
 import net.minecraft.world.inventory.ClickType;
@@ -15,13 +18,14 @@ import net.minecraft.world.inventory.Slot;
 import net.minecraft.world.item.ItemStack;
 
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
 /** Maszyna stanów: kopanie -> /sklep -> kompas -> czerwona wełna -> shift+PPM na ikonie rudy w sklepie -> kopanie. */
 public class Seller {
-    private enum State { OFF, MINING, WAIT_SHOP, WAIT_CATEGORY, WAIT_SELL_MENU, SELLING }
+    private enum State { OFF, MINING, COLLECTING, WAIT_SHOP, WAIT_CATEGORY, WAIT_SELL_MENU, SELLING }
 
     private static final int TIMEOUT = 100; // 5 s
     /** Tylko te przedmioty mogą zostać wyrzucone. */
@@ -38,6 +42,11 @@ public class Seller {
     private State state = State.OFF;
     private int wait;
     private int timer;
+    private int rescan;
+    private boolean forceSell;
+    private ItemEntity target;
+    /** Przedmioty, do których nie udało się dojść. */
+    private final Set<Integer> ignored = new HashSet<>();
 
     public Seller(Config config) {
         this.config = config;
@@ -53,10 +62,18 @@ public class Seller {
             say(mc, "Zaznacz najpierw przynajmniej jedną rudę.");
             return;
         }
+        ignored.clear();
+        forceSell = false;
         mine();
         state = State.MINING;
         wait = 20;
         say(mc, "Start.");
+    }
+
+    /** Przycisk "Sprzedaj teraz": sprzedaje bez czekania na pełny ekwipunek, potem kopie dalej. */
+    public void sellNow(Minecraft mc) {
+        if (!running()) start(mc);
+        if (running()) forceSell = true;
     }
 
     public void stop(Minecraft mc, String reason) {
@@ -79,7 +96,8 @@ public class Seller {
             return;
         }
         switch (state) {
-            case MINING -> checkInventory(mc, player);
+            case MINING -> mineTick(mc, player);
+            case COLLECTING -> collectTick(mc, player);
             case WAIT_SHOP -> clickButton(mc, player, "compass", State.WAIT_CATEGORY);
             case WAIT_CATEGORY -> clickButton(mc, player, "red_wool", State.WAIT_SELL_MENU);
             case WAIT_SELL_MENU -> waitForSellMenu(mc, player);
@@ -88,24 +106,90 @@ public class Seller {
         }
     }
 
-    private void checkInventory(Minecraft mc, LocalPlayer player) {
-        if (mc.screen != null) return;
-        // najpierw śmieci (po jednym stacku), dopiero potem ewentualna sprzedaż
+    /** Sprzedaż i śmieci. Zwraca true, gdy w tym ticku nie należy robić nic więcej. */
+    private boolean manageInventory(Minecraft mc, LocalPlayer player) {
+        // czekamy tylko, gdy otwarty jest ekwipunek albo skrzynia; pauza i czat nie blokują
+        if (player.containerMenu != player.inventoryMenu || mc.screen instanceof AbstractContainerScreen<?>) return true;
+        boolean full = freeSlots(player) <= config.freeSlots;
+        // sprzedaż ma pierwszeństwo przed wyrzucaniem śmieci
+        if ((full || forceSell) && hasOre(player)) {
+            forceSell = false;
+            baritone().getPathingBehavior().cancelEverything();
+            attempts.clear();
+            say(mc, "Idę sprzedać: /" + config.command);
+            player.connection.sendCommand(config.command);
+            state = State.WAIT_SHOP;
+            timer = TIMEOUT;
+            wait = config.delay;
+            return true;
+        }
+        if (forceSell) {
+            forceSell = false;
+            say(mc, "Nie masz w ekwipunku żadnej z zaznaczonych rud.");
+        }
         if (config.dropJunk && freeSlots(player) <= 9 && dropJunk(mc, player)) {
             wait = config.delay;
-            return;
+            return true;
         }
-        if (freeSlots(player) > config.freeSlots) return;
-        if (!hasOre(player)) {
+        if (full) {
             stop(mc, "Ekwipunek pełny, ale nie ma w nim zaznaczonych rud. Zatrzymuję.");
+            return true;
+        }
+        return false;
+    }
+
+    private void mineTick(Minecraft mc, LocalPlayer player) {
+        if (manageInventory(mc, player)) return;
+        ItemEntity drop = findDrop(mc, player);
+        if (drop != null) {
+            collect(drop);
             return;
         }
+        // ponowne skanowanie: gdy Baritone przestał kopać, a bez tunelu także co minutę
+        rescan++;
+        if ((rescan >= 100 && !baritone().getMineProcess().isActive()) || (rescan >= 1200 && !config.tunnel)) {
+            mine();
+        }
+    }
+
+    private void collectTick(Minecraft mc, LocalPlayer player) {
+        if (manageInventory(mc, player)) return;
+        if (target.isAlive() && --timer > 0) return;
+        if (target.isAlive()) ignored.add(target.getId());
+        ItemEntity next = findDrop(mc, player);
+        if (next != null) {
+            collect(next);
+            return;
+        }
+        // wszystko zebrane: świeże skanowanie rud
         baritone().getPathingBehavior().cancelEverything();
-        attempts.clear();
-        player.connection.sendCommand(config.command);
-        state = State.WAIT_SHOP;
-        timer = TIMEOUT;
-        wait = config.delay;
+        mine();
+        state = State.MINING;
+    }
+
+    private void collect(ItemEntity drop) {
+        target = drop;
+        baritone().getPathingBehavior().cancelEverything();
+        baritone().getCustomGoalProcess().setGoalAndPath(new GoalBlock(
+                drop.blockPosition().getX(), drop.blockPosition().getY(), drop.blockPosition().getZ()));
+        state = State.COLLECTING;
+        timer = 200; // 10 s na jeden przedmiot
+    }
+
+    /** Najbliższa zaznaczona ruda leżąca w promieniu 16 kratek dłużej niż 2 s. */
+    private ItemEntity findDrop(Minecraft mc, LocalPlayer player) {
+        ItemEntity best = null;
+        double bestDistance = 16 * 16;
+        for (Entity entity : mc.level.entitiesForRendering()) {
+            if (!(entity instanceof ItemEntity item) || !item.isAlive() || item.tickCount < 40) continue;
+            if (ignored.contains(item.getId()) || !selected(itemId(item.getItem()))) continue;
+            double distance = player.distanceToSqr(item);
+            if (distance < bestDistance) {
+                best = item;
+                bestDistance = distance;
+            }
+        }
+        return best;
     }
 
     /** Czeka na przycisk (po ID przedmiotu) w menu sklepu i klika go lewym. */
@@ -196,6 +280,9 @@ public class Seller {
         settings.mineDropLoiterDurationMSThanksLouca.value = 1500L;
         settings.legitMine.value = config.tunnel;
         settings.legitMineYLevel.value = config.tunnelY;
+        // w tunelu bierz też rudy stykające się po skosie
+        settings.legitMineIncludeDiagonals.value = true;
+        rescan = 0;
         String[] blocks = config.ores.stream().flatMap(o -> o.blocks.stream()).toArray(String[]::new);
         baritone().getMineProcess().mineByName(blocks);
     }
@@ -216,7 +303,7 @@ public class Seller {
         return false;
     }
 
-    private static int freeSlots(LocalPlayer player) {
+    public static int freeSlots(LocalPlayer player) {
         int free = 0;
         for (int i = 0; i < 36; i++) {
             if (player.getInventory().getItem(i).isEmpty()) free++;

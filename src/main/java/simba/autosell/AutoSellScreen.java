@@ -74,6 +74,11 @@ public class AutoSellScreen extends Screen {
             config.dropJunk = !config.dropJunk;
             b.setMessage(junkText());
         }).bounds(left, y, 150, 20).build());
+
+        addRenderableWidget(Button.builder(Component.literal("Sprzedaj teraz"), b -> {
+            onClose();
+            seller.sellNow(minecraft);
+        }).bounds(left, y + 22, 310, 20).build());
     }
 
     /** NIE -> Y=-59 -> -16 -> 0 -> 16 -> 48 -> NIE */
@@ -116,7 +121,9 @@ public class AutoSellScreen extends Screen {
     @Override
     public void render(GuiGraphics g, int mouseX, int mouseY, float delta) {
         super.render(g, mouseX, mouseY, delta);
-        g.drawCenteredString(font, "AutoSell by simba", width / 2, 12, 0xFFFFFFFF);
+        String title = "AutoSell by simba";
+        if (minecraft.player != null) title += " | wolne sloty: " + Seller.freeSlots(minecraft.player);
+        g.drawCenteredString(font, title, width / 2, 12, 0xFFFFFFFF);
         g.drawString(font, "Komenda sklepu", width / 2 - 155, 144, 0xFFAAAAAA);
     }
 
